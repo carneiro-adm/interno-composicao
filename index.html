@@ -376,6 +376,7 @@
       <div class="logo-emblema"><span>CG</span></div>
       <h1>Composição de Caixa</h1>
       <p>Carneiro Ganhador Loterias</p>
+      <p style="font-size:11px;opacity:.6;margin-top:4px;">Versão 02/12/2026 · fechamento único por terminal/dia · envio à gaveta</p>
     </div>
 
     <div id="login-erro" class="msg-erro oculto"></div>
@@ -1111,6 +1112,7 @@
         <div class="campo" style="margin-bottom:0;">
           <label>Valor (R$)</label>
           <input type="number" inputmode="decimal" id="inp-gaveta" placeholder="0,00" step="0.01" min="0" value="0" onblur="formatarValorDecimal(this); calcularBatimentoGerencial();">
+          <div id="lembrete-gaveta-envios" style="display:none;margin-top:8px;font-size:12.5px;background:#FFF6E5;border:1.5px solid #F39200;border-radius:8px;padding:8px 10px;"></div>
         </div>
       </div>
 
@@ -1180,7 +1182,7 @@
     <div class="aba-conteudo oculto" id="aba-envios">
       <div class="painel">
         <h3>Envio de troco do cofre</h3>
-        <p class="aviso-fechamento">Do seu terminal de gerência para o terminal informado. O envio é registrado como Entrada negativa em ambos os terminais e abatido do Troco cofre <b>da data escolhida</b> (padrão: hoje).</p>
+        <p class="aviso-fechamento">Do seu terminal de gerência para o terminal informado. O envio é registrado como Entrada negativa em ambos os terminais e abatido do Troco cofre <b>da data escolhida</b> (padrão: hoje). Destino <b>Gerência (gaveta)</b>: só abate o Troco cofre e registra um lançamento <b>não contabilizado</b>; depois lance o valor em Gaveta Gerencial na Composição.</p>
         <div class="campo">
           <label>Data da transação</label>
           <input type="date" class="inp-data-gerencia-espelho" onchange="mudarDataGerencia(this.value)">
@@ -1208,7 +1210,7 @@
 
       <div class="painel">
         <h3>Envio de produtos</h3>
-        <p class="aviso-fechamento">Do seu terminal de gerência para o terminal informado. O envio é registrado como Entrada negativa em ambos os terminais e abatido do Estoque de produtos gerencial <b>da data escolhida</b> (padrão: hoje).</p>
+        <p class="aviso-fechamento">Do seu terminal de gerência para o terminal informado. O envio é registrado como Entrada negativa em ambos os terminais e abatido do Estoque de produtos gerencial <b>da data escolhida</b> (padrão: hoje). Destino <b>Gerência (gaveta)</b>: só abate o estoque e registra um lançamento <b>não contabilizado</b>; depois lance o valor em Gaveta Gerencial na Composição.</p>
         <div class="campo">
           <label>Data da transação</label>
           <input type="date" class="inp-data-gerencia-espelho" onchange="mudarDataGerencia(this.value)">
@@ -1798,6 +1800,7 @@ let USUARIO_PENDENTE_LOGIN = null;
 let TERMINAL_DO_DIA = null;
 let EH_ADMIN = false;
 let EH_GERENCIA = false;
+let MODO_CAIXA = false;   // gerência/admin trabalhando num terminal de Caixa: comporta-se como caixa normal
 let TIPO_SELECIONADO = 'Saida';
 let DETALHE_SAIDAS_BATIMENTO_POR_ATIVIDADE = {};
 let LINHA_TEMPO_FIADO_POR_DIA = {};
@@ -1817,6 +1820,16 @@ function diaAnteriorISO(refISO){
 // Último dia contábil ANTERIOR a dataRef que tenha fechamento registrado (para os terminais informados;
 // terminais = null considera qualquer terminal). Evita usar "ontem" literal quando a loja não abriu
 // (domingos, feriados). Retorna null se não houver nenhum.
+// Um terminal tem UM fechamento válido por dia: o ÚLTIMO gravado (timestamp). Fechamentos anteriores do mesmo terminal/dia
+// (outra funcionária, data digitada errada, regravação) NÃO somam. Use em toda soma de c+d+e (Total1, Caixa gerencial).
+function ultimoFechamentoPorTerminalDia(lista){
+  const m = {};
+  lista.forEach(f => {
+    const k = f.data + '|' + f.terminal;
+    if(!m[k] || (f.timestamp||0) >= (m[k].timestamp||0)) m[k] = f;
+  });
+  return Object.values(m);
+}
 function ultimaDataComFechamento(fechamentos, terminais, dataRef){
   let max = null;
   fechamentos.forEach(f => {
@@ -2023,7 +2036,11 @@ const ATIVIDADES_SAIDA_PADRAO = ['Brindes/Descontos','Cheque','Conta Loja','Dep�
 // 'Bolão Especial' é só controle do caixa: entra na Saída do caixa/fechamento dele, mas fica fora das visões gerenciais.
 const ATIVIDADES_FORA_DEBITO_GERENCIAL = ['Bolão','Bolão Especial','Troca de caixa','Devolução bilhetes'];
 // Movimento interno (cofre -> caixa): já aparece na composição do terminal que recebeu. Não é saída da loja.
-const ATIVIDADES_INTERNAS_GERENCIA = ['Troco cofre'];
+// 'Envio p/ gaveta gerência' = envio de produtos/troco da gerência para a própria gaveta: só abate estoque/cofre, NÃO é contabilizado
+// (valor do lançamento = 0; o valor real fica em valorInformativo). A gerente lança o valor manualmente em Gaveta Gerencial.
+const DESTINO_GAVETA_GERENCIA = '__gaveta_gerencia';
+const ATIVIDADE_ENVIO_GAVETA = 'Envio p/ gaveta gerência';
+const ATIVIDADES_INTERNAS_GERENCIA = ['Troco cofre', ATIVIDADE_ENVIO_GAVETA];
 // Saídas do caixa Bilhetes que também entram no controle de Saídas (aba Saídas). Só a aba Saídas: o Batimento já conta
 // o caixa Bilhetes inteiro pelo "Total bilhete", então somar de novo lá seria contar em dobro.
 const ATIVIDADES_BILHETES_NO_CONTROLE_SAIDAS = ['Brindes/Descontos','Pix fora terminal','Rede'];
@@ -2220,6 +2237,13 @@ async function atualizarTodosSelectsTerminais(){
   popularSelectTerminais('dash-terminal', {comBranco:true, rotuloBranco:'Todos'});
   popularSelectTerminais('sel-terminal-envio-troco', {tipos:['Caixa','Bilhetes'], excluir: TERMINAL_DO_DIA});
   popularSelectTerminais('sel-terminal-envio-produtos', {tipos:['Caixa','Bilhetes'], excluir: TERMINAL_DO_DIA});
+  ['sel-terminal-envio-troco','sel-terminal-envio-produtos'].forEach(id => {
+    const el = document.getElementById(id);
+    if(!el || el.querySelector('option[value="'+DESTINO_GAVETA_GERENCIA+'"]')) return;
+    const atual = el.value;
+    el.insertAdjacentHTML('afterbegin','<option value="'+DESTINO_GAVETA_GERENCIA+'">Gerência (gaveta) — não contabilizada</option>');
+    el.value = atual || DESTINO_GAVETA_GERENCIA;
+  });
 }
 
 async function carregarComposicaoGerencia(){
@@ -2512,14 +2536,20 @@ async function entrarNoApp(achado){
   FORM_DIRTY = false;
   const souAdmin = usuarioEhAdmin(achado);
   EH_ADMIN = souAdmin;
-  EH_GERENCIA = usuarioEhGerencia(achado);
+  // Modo de trabalho decidido pelo TERMINAL do dia: quem tem perfil de Gerência/Administrador e entra num terminal de
+  // Caixa (ou Bilhetes) trabalha como CAIXA NORMAL (só os lançamentos, fechamento e histórico daquele terminal, sem
+  // misturar com as funções de gerência). Para o trabalho de gerência, escolher o terminal de tipo Gerência.
+  await recarregarTerminaisCache();
+  const tipoTermDia = TERMINAL_DO_DIA ? tipoDoTerminal(TERMINAL_DO_DIA) : null;
+  MODO_CAIXA = !!tipoTermDia && tipoTermDia !== 'Gerência' && terminaisPorTipo('Gerência').length > 0;
+  EH_GERENCIA = usuarioEhGerencia(achado) && !MODO_CAIXA;
   const souSocio = usuarioEhSocio(achado);
   document.getElementById('nav-socio').classList.toggle('oculto', !souSocio);
   const hoje = hojeISO();
 
   document.getElementById('tela-login').classList.add('oculto');
   document.getElementById('tela-app').classList.remove('oculto');
-  document.getElementById('nome-usuario-topo').textContent = achado.nome + (achado.gerencia ? ' (Gerencial)' : '');
+  document.getElementById('nome-usuario-topo').textContent = achado.nome + (EH_GERENCIA ? ' (Gerencial)' : (MODO_CAIXA && usuarioEhGerencia(achado) ? ' (Caixa)' : ''));
   document.getElementById('data-hoje-topo').textContent = formatarDataExtenso();
 
   // Visibilidade dos ícones do menu: feita logo no início, antes de qualquer chamada
@@ -2626,6 +2656,7 @@ function sair(){
   USUARIO_LOGADO = null;
   EH_ADMIN = false;
   EH_GERENCIA = false;
+  MODO_CAIXA = false;
   TERMINAL_DO_DIA = null;
   if(INTERVALO_SYNC) clearInterval(INTERVALO_SYNC);
   document.getElementById('tela-app').classList.add('oculto');
@@ -3842,7 +3873,7 @@ async function atualizarTotaisFechamento(){
 
   const fechamentos = await carregarFechamentos();
   const dataTotal1 = ultimaDataComFechamento(fechamentos, [ctx.terminal], dataRef);
-  const doTerminalOntem = fechamentos.filter(f => f.terminal===ctx.terminal && f.data===dataTotal1);
+  const doTerminalOntem = ultimoFechamentoPorTerminalDia(fechamentos.filter(f => f.terminal===ctx.terminal && f.data===dataTotal1));
   const total1 = doTerminalOntem.reduce((s,f)=> s + (f.c||0) + (f.d!=null ? f.d : (f.total||0)) + (f.e||0), 0);
 
   const d = calcularComposicao();
@@ -4250,6 +4281,7 @@ async function registrarEntradaProdutos(){
   setTimeout(()=>{msg.innerHTML='';}, 3000);
 }
 
+let ULTIMO_DETALHE_ENTRADA_PRODUTOS = null;
 async function calcularEntradaProdutosGerencial(dataParam){
   const el = dataParam ? null : document.getElementById('entrada-produtos-gerencial-total');
   const dataRef = dataParam || obterDataGerencial();
@@ -4263,6 +4295,7 @@ async function calcularEntradaProdutosGerencial(dataParam){
     r.data===dataRef && r.tipo==='Saida' && r.atividade==='Devolução bilhetes' && !r.excluido && terminaisBilhetes.includes(r.caixa));
   const totalDevolucoes = devolucoes.reduce((s,r) => s+Math.abs(r.valor), 0);
   const total = totalEntradas - totalDevolucoes;
+  ULTIMO_DETALHE_ENTRADA_PRODUTOS = {totalEntradas, totalDevolucoes, qtdEntradas: doDia.length, qtdDevolucoes: devolucoes.length, data: dataRef};
   if(el){
     el.textContent = formatarMoeda(total);
     el.style.color = total < 0 ? 'var(--vermelho-estorno)' : '';
@@ -4434,6 +4467,44 @@ function calcularEnvioProdutos(){
   return total;
 }
 
+// Lembrete (somente informativo, não soma nada): envios à gaveta da data da Composição que ainda precisam entrar no campo Gaveta Gerencial.
+async function atualizarLembreteGaveta(){
+  const el = document.getElementById('lembrete-gaveta-envios');
+  if(!el) return;
+  const dataRef = obterDataGerencial();
+  const regs = (await carregarRegistros()).filter(r => r.atividade===ATIVIDADE_ENVIO_GAVETA && !r.excluido && r.data===dataRef);
+  if(!regs.length){ el.style.display='none'; el.innerHTML=''; return; }
+  const total = regs.reduce((s,r)=>s+(r.valorInformativo||0),0);
+  el.style.display='block';
+  el.innerHTML = '⚠ Enviado à gaveta em '+dataBR(dataRef)+': <b>'+formatarMoeda(total)+'</b> ('+regs.length+' envio(s), não contabilizado). Lance esse valor aqui em Gaveta Gerencial (referência, não é somado automaticamente).';
+}
+
+// Lançamento NÃO contabilizado do envio à gaveta: valor 0 (não entra em nenhum total), valor real em valorInformativo.
+async function registrarLancamentoEnvioGaveta(tipoEnvio, total, detalheTexto, dataRef){
+  const registros = await carregarRegistros();
+  const agora = Date.now();
+  registros.push({
+    id: agora + '-' + Math.random().toString(36).slice(2,7),
+    usuario: USUARIO_LOGADO.usuario,
+    nome: USUARIO_LOGADO.nome,
+    registradoPor: USUARIO_LOGADO.usuario,
+    registradoPorNome: USUARIO_LOGADO.nome,
+    data: dataRef,
+    hora: horaAgora(),
+    caixa: TERMINAL_DO_DIA,
+    tipo: 'Saida',
+    atividade: ATIVIDADE_ENVIO_GAVETA,
+    clienteId: '', clienteNome: '',
+    valor: 0,
+    valorInformativo: total,
+    naoContabilizada: true,
+    obs: 'NÃO CONTABILIZADA · ' + tipoEnvio + ' enviado(s) à gaveta gerencial (valor R$ ' + total.toFixed(2).replace('.',',') + ') · ' + detalheTexto,
+    excluido: false,
+    timestamp: agora
+  });
+  await salvarRegistros(registros);
+}
+
 async function enviarProdutosGerencia(){
   const terminalPara = document.getElementById('sel-terminal-envio-produtos').value;
   const msg = document.getElementById('envio-produtos-msg');
@@ -4462,6 +4533,25 @@ async function enviarProdutosGerencia(){
   }
 
   const dataRef = obterDataGerencial();
+  if(terminalPara === DESTINO_GAVETA_GERENCIA){
+    PRODUTOS_ESTOQUE_GERENCIA.forEach(p => {
+      const qtdEnviar = parseFloat(document.getElementById('envio-prod-qtd-'+p.id).value) || 0;
+      const elEstoque = document.getElementById('estoque-qtd-'+p.id);
+      elEstoque.value = (parseFloat(elEstoque.value) || 0) - qtdEnviar;
+    });
+    calcularEstoqueGerencia();
+    await salvarComposicaoGerenciaAtual();
+    await registrarLancamentoEnvioGaveta('Produtos', totalEnvio, detalhesEnvio.map(d => d.qtd+'x '+d.nome).join(', '), dataRef);
+    PRODUTOS_ESTOQUE_GERENCIA.forEach(p => { document.getElementById('envio-prod-qtd-'+p.id).value = 0; });
+    calcularEnvioProdutos();
+    limparFormularioSujo();
+    msg.innerHTML = '<div class="msg-ok">Produtos enviados à gaveta gerencial: abatido do Estoque e registrado como lançamento <b>não contabilizado</b>. ⚠ Lembrete: lance <b>'+formatarMoeda(totalEnvio)+'</b> em <b>Gaveta Gerencial</b> na Composição.</div>';
+    setTimeout(()=>{msg.innerHTML='';}, 9000);
+    await atualizarTudo();
+    await atualizarLembreteGaveta();
+    await calcularBatimentoGerencial();
+    return;
+  }
   let funcPara = await obterFuncionarioDoTerminal(terminalPara, dataRef);
   if(!funcPara){
     funcPara = {usuario:'', nome:'Terminal ' + terminalPara + ' (sem funcionária associada)'};
@@ -4579,7 +4669,7 @@ async function calcularCaixaGerencial(dataParam){
   await recarregarTerminaisCache();
   const terminaisCaixa = numerosTerminaisCaixa();
 
-  const fechamentosHoje = (await carregarFechamentos()).filter(f => f.data === dataRef && terminaisCaixa.includes(f.terminal));
+  const fechamentosHoje = ultimoFechamentoPorTerminalDia((await carregarFechamentos()).filter(f => f.data === dataRef && terminaisCaixa.includes(f.terminal)));
 
   const porTerminal = {};
   terminaisCaixa.forEach(t => { porTerminal[t] = {terminal:t, c:0, d:0, e:0, temFechamento:false}; });
@@ -4622,8 +4712,18 @@ async function calcularBilheteGerencial(dataParam){
   const terminaisBilhetes = terminaisPorTipo('Bilhetes').map(t => t.numero);
   const fechamentos = (await carregarFechamentos()).filter(f => f.data===dataRef && terminaisBilhetes.includes(f.terminal));
   // Bilhete gerencial = apenas "Gaveta bilhete" (l). A Vitrine (k) NÃO entra aqui (só no Total bilhete e no batimento do fechamento).
-  const total = fechamentos.reduce((s,f) => s + (f.l || 0), 0);
-  if(el) el.textContent = formatarMoeda(total);
+  // A gaveta é UMA só por terminal: vale o ÚLTIMO fechamento do dia de cada terminal de bilhetes (não soma fechamentos repetidos/de outros usuários).
+  const ultimoPorTerminal = {};
+  fechamentos.forEach(f => {
+    const a = ultimoPorTerminal[f.terminal];
+    if(!a || (f.timestamp||0) >= (a.timestamp||0)) ultimoPorTerminal[f.terminal] = f;
+  });
+  const total = Object.values(ultimoPorTerminal).reduce((s,f) => s + (f.l || 0), 0);
+  if(el){
+    el.textContent = formatarMoeda(total);
+    const ign = fechamentos.length - Object.keys(ultimoPorTerminal).length;
+    el.title = ign > 0 ? ('Considerado o último fechamento de cada terminal de bilhetes. '+ign+' fechamento(s) anterior(es) do mesmo terminal/dia ignorado(s).') : '';
+  }
   return total;
 }
 
@@ -4772,7 +4872,7 @@ async function calcularBatimentoGerencial(){
   }else{
     // Sem Composição Gerência registrada ontem (ex: dias anteriores a esse controle
     // existir) — usa como reserva a soma de (c+d+e) dos fechamentos de ontem.
-    const fechamentosOntem = (await carregarFechamentos()).filter(f => f.data === ontem && numerosTerminaisCaixa().includes(f.terminal));
+    const fechamentosOntem = ultimoFechamentoPorTerminalDia((await carregarFechamentos()).filter(f => f.data === ontem && numerosTerminaisCaixa().includes(f.terminal)));
     total1Gerencial = !ontem ? 0 : fechamentosOntem.reduce((s,f) => s + (f.c||0) + (f.d!=null?f.d:(f.total||0)) + (f.e||0), 0);
   }
 
@@ -4790,11 +4890,12 @@ async function calcularBatimentoGerencial(){
   if(elF) elF.textContent = 'TOTAL1 (' + rotuloTotal1 + ') + Total Relatórios + Entrada Produtos - devolução';
 
   const fechamentosHoje = (await carregarFechamentos()).filter(f => f.data === hoje);
-  const totalRelatorios = fechamentosHoje
-    .filter(f => numerosTerminaisCaixa().includes(f.terminal))
-    .reduce((s,f) => s + (f.f||0), 0);
+  const fechRelatorios = fechamentosHoje.filter(f => numerosTerminaisCaixa().includes(f.terminal));
+  const totalRelatorios = fechRelatorios.reduce((s,f) => s + (f.f||0), 0);
+  const detalheRelatorios = fechRelatorios.map(f => f.terminal + ' (' + (f.nome || f.usuario || '') + '): ' + formatarMoeda(f.f||0)).join(' · ') || 'nenhum fechamento de terminal caixa nesta data';
 
   const entradaProdutos = await calcularEntradaProdutosGerencial(hoje);
+  const detEntrada = ULTIMO_DETALHE_ENTRADA_PRODUTOS && ULTIMO_DETALHE_ENTRADA_PRODUTOS.data === hoje ? ULTIMO_DETALHE_ENTRADA_PRODUTOS : null;
 
   const debitoGerencial = total1Gerencial + totalRelatorios + entradaProdutos;
 
@@ -4845,7 +4946,7 @@ async function calcularBatimentoGerencial(){
     </tr>`;
 
   const cont = document.getElementById('detalhe-batimento-gerencial');
-  cont.innerHTML = `<table>
+  cont.innerHTML = `<style>#detalhe-batimento-gerencial table{width:100%;table-layout:auto;}#detalhe-batimento-gerencial td:first-child,#detalhe-batimento-gerencial th:first-child{white-space:normal;word-break:break-word;}#detalhe-batimento-gerencial td:last-child,#detalhe-batimento-gerencial th:last-child{white-space:nowrap;text-align:right;width:1%;}</style><table>
     <thead><tr><th>Componente</th><th>Valor</th></tr></thead>
     <tbody>
       ${linhaComFormula('TOTAL1 — Composição de caixa (último dia contábil com dados: ' + rotuloTotal1 + ')', total1Gerencial, 'TOTAL2 de ' + rotuloTotal1)}
@@ -4853,8 +4954,8 @@ async function calcularBatimentoGerencial(){
         ? linhaComFormula('⚠ TOTAL2 de ' + rotuloTotal1 + ' recalculado agora (diferente do salvo)', total1Recalculado,
             'diferença de ' + formatarMoeda(total1Recalculado - total1Gerencial) + ' em relação ao TOTAL1 salvo' + (horaSalvaTotal1 ? ' às ' + horaSalvaTotal1 : '') + '. Algo de ' + rotuloTotal1 + ' mudou depois de salvar a Composição. Para o TOTAL1 acompanhar, abra a Composição em ' + rotuloTotal1 + ' e clique em Atualizar')
         : ''}
-      ${linhaComFormula('Total Relatórios (f) — terminais caixa (' + rotuloTerminaisCaixa + ')', totalRelatorios, null)}
-      ${linhaComFormula('Entrada Produtos - devolução', entradaProdutos, 'Total da entrada de produtos dessa data - devoluções de bilhete')}
+      ${linhaComFormula('Total Relatórios (f) — terminais caixa (' + rotuloTerminaisCaixa + ')', totalRelatorios, detalheRelatorios)}
+      ${linhaComFormula('Entrada Produtos - devolução', entradaProdutos, detEntrada ? ('Entradas ' + formatarMoeda(detEntrada.totalEntradas) + ' (' + detEntrada.qtdEntradas + ' lançamento(s), todos os usuários) − Devoluções de bilhete ' + formatarMoeda(detEntrada.totalDevolucoes) + ' (' + detEntrada.qtdDevolucoes + ')') : 'Total da entrada de produtos dessa data - devoluções de bilhete')}
       ${linhaComFormula('Débito Gerencial', debitoGerencial, 'TOTAL1 (' + rotuloTotal1 + ') + Total Relatórios + Entrada Produtos - devolução', true)}
       ${linhaComFormula('TOTAL2 — Composição de caixa (' + dataBR(hoje) + ') gerencial — base: ' + origemComp, total2Gerencial, 'Estoque de produtos gerencial + Vitrine raspadinha + Troco cofre + Caixa gerencial + Bilhete gerencial (Gaveta bilhete) + Gaveta Gerencial + Bolões especiais + Fiado total (até a data contábil exibida)')}
       ${linhaComFormula('Saídas hoje — terminais caixa (' + rotuloTerminaisCaixa + ') e gerência + Brindes/Descontos, Pix fora terminal e Rede do caixa Bilhetes; exceto Fiado, Bolão, Bolão Especial, Troca de caixas, Devolução bilhetes e Troco cofre', totalSaidas, null)}
@@ -4943,6 +5044,7 @@ async function atualizarFiadoTotalGerencia(dataParam){
 
 async function carregarComposicaoGerenciaExistente(){
   if(!USUARIO_LOGADO) return;
+  atualizarLembreteGaveta();
   const dataRef = obterDataGerencial();
   const lista = await carregarComposicaoGerencia();
   const existente = lista.find(c => c.data===dataRef);
@@ -5108,6 +5210,25 @@ async function enviarTrocoGerencia(){
   }
 
   const hoje = obterDataGerencial();
+  if(terminalPara === DESTINO_GAVETA_GERENCIA){
+    DENOMINACOES_TROCO_COFRE.forEach(v => {
+      const id = idDenom(v);
+      const qtdEnviar = parseFloat(document.getElementById('envio-qtd-'+id).value) || 0;
+      document.getElementById('cofre-qtd-'+id).value = (parseFloat(document.getElementById('cofre-qtd-'+id).value) || 0) - qtdEnviar;
+    });
+    calcularTrocoCofre();
+    await salvarComposicaoGerenciaAtual();
+    await registrarLancamentoEnvioGaveta('Troco', totalEnvio, detalhesEnvio.map(d => d.qtd+'x '+formatarDenominacao(d.valor)).join(', '), hoje);
+    DENOMINACOES_TROCO_COFRE.forEach(v => { document.getElementById('envio-qtd-'+idDenom(v)).value = 0; });
+    calcularEnvioTroco();
+    limparFormularioSujo();
+    msg.innerHTML = '<div class="msg-ok">Troco enviado à gaveta gerencial: abatido do Troco cofre e registrado como lançamento <b>não contabilizado</b>. ⚠ Lembrete: lance <b>'+formatarMoeda(totalEnvio)+'</b> em <b>Gaveta Gerencial</b> na Composição.</div>';
+    setTimeout(()=>{msg.innerHTML='';}, 9000);
+    await atualizarTudo();
+    await atualizarLembreteGaveta();
+    await calcularBatimentoGerencial();
+    return;
+  }
   let funcPara = await obterFuncionarioDoTerminal(terminalPara, hoje);
   if(!funcPara){
     // Sem funcionária associada ao terminal de destino: usa um identificador neutro,
@@ -5316,6 +5437,21 @@ async function atualizarTudo(){
         ? (escaparHtml(r.nome) + ' · Terminal ' + escaparHtml(r.caixa))
         : '';
       const detalhe = [detalheAtividade, detalheCliente, r.obs].filter(Boolean).map(escaparHtml).join(' · ');
+      if(r.naoContabilizada){
+        return `<div class="historico-item" style="opacity:.85;">
+        <div class="hist-esq">
+          <span class="badge" style="background:#6B7280;color:#fff;">Não contabilizada</span>
+          <div class="hist-info">
+            ${detalheAdmin ? `<div class="caixa">${detalheAdmin}</div>` : ''}
+            <div class="caixa">${detalhe || '&nbsp;'}</div>
+            <div class="hora">${detalheData} · ${r.hora}</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;">
+          <span class="hist-valor" style="color:#6B7280;" title="Valor informativo: não entra em nenhum total">${formatarMoeda(r.valorInformativo||0)}</span>
+        </div>
+      </div>`;
+      }
       const classeItem = r.excluido ? 'historico-item excluido' : 'historico-item';
       const botaoLabel = r.excluido ? '↺' : '✕';
       const botaoClasse = r.excluido ? 'btn-excluir restaurar' : 'btn-excluir';
@@ -5369,7 +5505,7 @@ function linhasPorTerminalHtml(blocos, todosFechamentos, dataRef){
   blocos.forEach(({terminal, lista}) => {
     lista = lista.slice().sort((x,y) => x.nome.localeCompare(y.nome, 'pt-BR'));
     const dRef = ultimaDataComFechamento(todosFechamentos, [terminal], dataRef);
-    const total1 = todosFechamentos.filter(f => f.terminal===terminal && f.data===dRef)
+    const total1 = ultimoFechamentoPorTerminalDia(todosFechamentos.filter(f => f.terminal===terminal && f.data===dRef))
       .reduce((s,f) => s + (f.c||0) + (f.d!=null?f.d:(f.total||0)) + (f.e||0), 0);
     const datas = dRef ? dataBR(dRef) : 'sem dia anterior';
     const t = lista.reduce((acc,g) => { ['saidas','troco','c','d','e','f','total2'].forEach(k => acc[k] += g[k]); return acc; },
